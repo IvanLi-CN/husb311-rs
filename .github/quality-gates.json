@@ -1,0 +1,20 @@
+{
+  "branch": "main",
+  "required_checks": [
+    "fmt",
+    "clippy",
+    "test",
+    "docs",
+    "msrv",
+    "package"
+  ],
+  "required_review_count": 0,
+  "require_signed_commits": true,
+  "branch_protection": {
+    "pull_request_only": true,
+    "restrict_administrators": true,
+    "allow_force_pushes": false,
+    "allow_deletions": false
+  },
+  "waivers": []
+}
