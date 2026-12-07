@@ -4,21 +4,17 @@ use crate::{
     MAX_PD_PAYLOAD_BYTES, VENDOR_ID,
     error::PacketError,
     registers::{
-        ALERT_ALARM_VBUS_VOLTAGE_L, ALERT_CC_STATUS, ALERT_FAULT, ALERT_POWER_STATUS,
-        ALERT_RX_BUF_OVERFLOW, ALERT_RX_HARD_RESET, ALERT_RX_SOP_MSG_STATUS, ALERT_TX_DISCARD,
-        ALERT_TX_FAIL, ALERT_TX_SUCCESS, CC_STATUS_CC1_MASK, CC_STATUS_CC2_MASK,
-        CC_STATUS_CONNECT_RESULT, CC_STATUS_LOOK4CONNECTION, CcState, DataRole,
-        FAULT_STATUS_AUTO_DISCHARGE_FAILED, FAULT_STATUS_FORCE_DISCHARGE_FAILED,
-        FAULT_STATUS_FORCE_OFF_VBUS, FAULT_STATUS_I2C_ERROR, FAULT_STATUS_VBUS_OVER_CURRENT,
-        FAULT_STATUS_VBUS_OVER_VOLTAGE, FrameType, MESSAGE_HEADER_INFO_CABLE_PLUG,
-        MESSAGE_HEADER_INFO_DATA_ROLE, MESSAGE_HEADER_INFO_POWER_ROLE,
-        MESSAGE_HEADER_INFO_SPEC_REV_MASK, POWER_STATUS_DBG_ACC_CONNECT, POWER_STATUS_SINK_VBUS,
-        POWER_STATUS_SRC_NON_DEFAULT, POWER_STATUS_SRC_VBUS, POWER_STATUS_TCPC_INITIAL,
-        POWER_STATUS_VBUS_PRESENT, POWER_STATUS_VBUS_PRESENT_DETC, PdRevision, PowerRole,
-        RECEIVE_DETECT_CABLE_RESET, RECEIVE_DETECT_HARD_RESET, RECEIVE_DETECT_SOP,
-        RECEIVE_DETECT_SOP_DOUBLE_PRIME, RECEIVE_DETECT_SOP_DOUBLE_PRIME_DEBUG,
-        RECEIVE_DETECT_SOP_PRIME, RECEIVE_DETECT_SOP_PRIME_DEBUG, ROLE_CONTROL_CC1_MASK,
-        ROLE_CONTROL_CC2_MASK, ROLE_CONTROL_DUAL_ROLE, ROLE_CONTROL_RP_LEVEL_MASK, RpLevel,
+        ALERT_CC_STATUS, ALERT_FAULT, ALERT_POWER_STATUS, ALERT_RX_BUF_OVERFLOW,
+        ALERT_RX_HARD_RESET, ALERT_RX_SOP_MSG_STATUS, ALERT_TX_DISCARD, ALERT_TX_FAIL,
+        ALERT_TX_SUCCESS, CC_STATUS_CC1_MASK, CC_STATUS_CC2_MASK, CC_STATUS_CONNECT_RESULT,
+        CC_STATUS_LOOK4CONNECTION, CcPull, DataRole, FAULT_STATUS_I2C_ERROR, FrameType,
+        MESSAGE_HEADER_INFO_CABLE_PLUG, MESSAGE_HEADER_INFO_DATA_ROLE,
+        MESSAGE_HEADER_INFO_POWER_ROLE, MESSAGE_HEADER_INFO_SPEC_REV_MASK,
+        POWER_STATUS_TCPC_INITIAL, POWER_STATUS_VBUS_PRESENT, POWER_STATUS_VBUS_PRESENT_DETC,
+        PdRevision, PowerRole, RECEIVE_DETECT_CABLE_RESET, RECEIVE_DETECT_HARD_RESET,
+        RECEIVE_DETECT_SOP, RECEIVE_DETECT_SOP_DOUBLE_PRIME, RECEIVE_DETECT_SOP_DOUBLE_PRIME_DEBUG,
+        RECEIVE_DETECT_SOP_PRIME, RECEIVE_DETECT_SOP_PRIME_DEBUG, ROLE_CONTROL_DUAL_ROLE,
+        ROLE_CONTROL_RP_LEVEL_MASK, RpLevel,
     },
 };
 
@@ -69,8 +65,6 @@ impl Alert {
     pub const TX_DISCARDED: Self = Self(ALERT_TX_DISCARD);
     /// Transmission succeeded.
     pub const TX_SUCCEEDED: Self = Self(ALERT_TX_SUCCESS);
-    /// A VBUS voltage alarm was raised.
-    pub const VBUS_VOLTAGE_ALARM: Self = Self(ALERT_ALARM_VBUS_VOLTAGE_L);
     /// A fault was latched.
     pub const FAULT: Self = Self(ALERT_FAULT);
     /// The receive buffer overflowed.
@@ -243,25 +237,50 @@ pub enum ConnectResult {
     Rd,
 }
 
+/// What one CC pin observed, decoded for the role this port presents on that pin.
+///
+/// The `CC_STATUS` field carries a different meaning per role: presenting Rp, a level reports the
+/// partner's termination; presenting Rd, the same level reports the current the source advertises.
+/// The value is meaningless while the pin is open or while the controller is still looking for a
+/// connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CcObservation {
+    /// Nothing is attached on this pin.
+    Open,
+    /// Source role: the partner presents Ra.
+    Ra,
+    /// Source role: the partner presents Rd.
+    Rd,
+    /// Sink role: the source advertises default USB current.
+    SinkDefault,
+    /// Sink role: the source advertises 1.5 A.
+    SinkOnePointFiveAmp,
+    /// Sink role: the source advertises 3.0 A.
+    SinkThreeAmp,
+    /// The documentation or the current role gives this value no meaning.
+    Reserved,
+}
+
 /// Decoded `CC_STATUS` register.
+///
+/// The per-pin fields are only meaningful for the pin the controller monitors, and only once
+/// connection detection has finished: the documentation reports `00b` in both cases. Read
+/// [`Self::look4connection_pending`] before trusting an observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct CcStatus {
-    /// State observed on CC1.
-    pub cc1: CcState,
-    /// State observed on CC2.
-    pub cc2: CcState,
-    /// Connection result reported by connect detection.
-    pub connect_result: ConnectResult,
-    /// Whether the controller is still running a connection-detection pass.
-    pub look4connection_pending: bool,
+    cc1: u8,
+    cc2: u8,
+    connect_result: ConnectResult,
+    look4connection_pending: bool,
 }
 
 impl CcStatus {
     pub(crate) const fn from_register(value: u8) -> Self {
         Self {
-            cc1: CcState::from_bits(value & CC_STATUS_CC1_MASK),
-            cc2: CcState::from_bits((value & CC_STATUS_CC2_MASK) >> 2),
+            cc1: value & CC_STATUS_CC1_MASK,
+            cc2: (value & CC_STATUS_CC2_MASK) >> 2,
             connect_result: if value & CC_STATUS_CONNECT_RESULT == 0 {
                 ConnectResult::Rp
             } else {
@@ -270,9 +289,55 @@ impl CcStatus {
             look4connection_pending: value & CC_STATUS_LOOK4CONNECTION != 0,
         }
     }
+
+    /// Decode what CC1 observed, given the pull this port presents on CC1.
+    pub const fn cc1(self, pull: CcPull) -> CcObservation {
+        observe(self.cc1, pull)
+    }
+
+    /// Decode what CC2 observed, given the pull this port presents on CC2.
+    pub const fn cc2(self, pull: CcPull) -> CcObservation {
+        observe(self.cc2, pull)
+    }
+
+    /// Return the raw two-bit field for CC1.
+    pub const fn cc1_bits(self) -> u8 {
+        self.cc1
+    }
+
+    /// Return the raw two-bit field for CC2.
+    pub const fn cc2_bits(self) -> u8 {
+        self.cc2
+    }
+
+    /// Report the termination the controller says it is presenting.
+    pub const fn connect_result(self) -> ConnectResult {
+        self.connect_result
+    }
+
+    /// Report whether the controller is still running a connection-detection pass.
+    pub const fn look4connection_pending(self) -> bool {
+        self.look4connection_pending
+    }
+}
+
+const fn observe(bits: u8, pull: CcPull) -> CcObservation {
+    match (pull, bits & 0b11) {
+        (CcPull::Rp, 0b00) | (CcPull::Rd, 0b00) => CcObservation::Open,
+        (CcPull::Rp, 0b01) => CcObservation::Ra,
+        (CcPull::Rp, 0b10) => CcObservation::Rd,
+        (CcPull::Rd, 0b01) => CcObservation::SinkDefault,
+        (CcPull::Rd, 0b10) => CcObservation::SinkOnePointFiveAmp,
+        (CcPull::Rd, _) => CcObservation::SinkThreeAmp,
+        (CcPull::Rp, _) | (CcPull::Open, _) => CcObservation::Reserved,
+    }
 }
 
 /// Decoded `POWER_STATUS` register.
+///
+/// The documentation marks `SINK_VBUS`, `SRC_VBUS`, `SRC_NonDefault`, and `DBG_ACC_CONNECT` not
+/// supported, so they are not exposed. The remaining bits describe the VBUS comparator and
+/// initialization only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PowerStatus(u8);
@@ -304,29 +369,12 @@ impl PowerStatus {
     pub const fn vbus_present_detection_enabled(self) -> bool {
         self.0 & POWER_STATUS_VBUS_PRESENT_DETC != 0
     }
-
-    /// Report whether the port sees VBUS in a source role.
-    pub const fn source_vbus(self) -> bool {
-        self.0 & POWER_STATUS_SRC_VBUS != 0
-    }
-
-    /// Report whether the source is advertising a non-default current.
-    pub const fn source_non_default_current(self) -> bool {
-        self.0 & POWER_STATUS_SRC_NON_DEFAULT != 0
-    }
-
-    /// Report the sink-side VBUS state reported by the vendor power register.
-    pub const fn sink_vbus(self) -> bool {
-        self.0 & POWER_STATUS_SINK_VBUS != 0
-    }
-
-    /// Report whether a Debug Accessory is attached.
-    pub const fn debug_accessory_connect(self) -> bool {
-        self.0 & POWER_STATUS_DBG_ACC_CONNECT != 0
-    }
 }
 
 /// Decoded `FAULT_STATUS` register.
+///
+/// The documentation marks every fault bit except `I2C_ERROR` not supported, so only that one is
+/// exposed. `POWER_CONTROL` reports the same for the discharge and VBUS-fault controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FaultStatus(u8);
@@ -344,42 +392,6 @@ impl FaultStatus {
     /// Report an I2C communication error latched by the controller.
     pub const fn i2c_error(self) -> bool {
         self.0 & FAULT_STATUS_I2C_ERROR != 0
-    }
-
-    /// Report a VBUS over-voltage fault.
-    pub const fn vbus_over_voltage(self) -> bool {
-        self.0 & FAULT_STATUS_VBUS_OVER_VOLTAGE != 0
-    }
-
-    /// Report a VBUS over-current fault.
-    pub const fn vbus_over_current(self) -> bool {
-        self.0 & FAULT_STATUS_VBUS_OVER_CURRENT != 0
-    }
-
-    /// Report a failed forced discharge.
-    pub const fn force_discharge_failed(self) -> bool {
-        self.0 & FAULT_STATUS_FORCE_DISCHARGE_FAILED != 0
-    }
-
-    /// Report a failed automatic discharge.
-    pub const fn auto_discharge_failed(self) -> bool {
-        self.0 & FAULT_STATUS_AUTO_DISCHARGE_FAILED != 0
-    }
-
-    /// Report that the controller forced VBUS off.
-    pub const fn force_off_vbus(self) -> bool {
-        self.0 & FAULT_STATUS_FORCE_OFF_VBUS != 0
-    }
-
-    /// Report whether any fault is latched.
-    pub const fn any(self) -> bool {
-        self.0
-            & (FAULT_STATUS_VBUS_OVER_VOLTAGE
-                | FAULT_STATUS_VBUS_OVER_CURRENT
-                | FAULT_STATUS_FORCE_DISCHARGE_FAILED
-                | FAULT_STATUS_AUTO_DISCHARGE_FAILED
-                | FAULT_STATUS_FORCE_OFF_VBUS)
-            != 0
     }
 }
 
@@ -415,26 +427,15 @@ pub struct PowerStatusMask(u8);
 impl PowerStatusMask {
     /// Mask every power-status change.
     pub const NONE: Self = Self(0);
-    /// Sink VBUS changed.
-    pub const SINK_VBUS: Self = Self(POWER_STATUS_SINK_VBUS);
     /// VBUS presence changed.
     pub const VBUS_PRESENT: Self = Self(POWER_STATUS_VBUS_PRESENT);
     /// VBUS-present detection enable changed.
     pub const VBUS_PRESENT_DETECTION: Self = Self(POWER_STATUS_VBUS_PRESENT_DETC);
-    /// Source VBUS changed.
-    pub const SOURCE_VBUS: Self = Self(POWER_STATUS_SRC_VBUS);
-    /// Source non-default current changed.
-    pub const SOURCE_NON_DEFAULT_CURRENT: Self = Self(POWER_STATUS_SRC_NON_DEFAULT);
     /// Initialization completed.
     pub const TCPC_INITIAL: Self = Self(POWER_STATUS_TCPC_INITIAL);
     /// Enable every power-status change the documentation marks maskable.
     pub const ALL: Self = Self(
-        POWER_STATUS_SINK_VBUS
-            | POWER_STATUS_VBUS_PRESENT
-            | POWER_STATUS_VBUS_PRESENT_DETC
-            | POWER_STATUS_SRC_VBUS
-            | POWER_STATUS_SRC_NON_DEFAULT
-            | POWER_STATUS_TCPC_INITIAL,
+        POWER_STATUS_VBUS_PRESENT | POWER_STATUS_VBUS_PRESENT_DETC | POWER_STATUS_TCPC_INITIAL,
     );
 
     /// Construct a mask from raw register bits.
@@ -463,9 +464,9 @@ impl PowerStatusMask {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RoleControl {
     /// Termination presented on CC1.
-    pub cc1: CcState,
+    pub cc1: CcPull,
     /// Termination presented on CC2.
-    pub cc2: CcState,
+    pub cc2: CcPull,
     /// Source current advertised when a pull-up is presented.
     pub rp_level: RpLevel,
     /// Whether the port advertises dual-role support.
@@ -475,16 +476,16 @@ pub struct RoleControl {
 impl RoleControl {
     /// Present open CC on both pins, with no pull-up and no dual-role advertisement.
     pub const OPEN: Self = Self {
-        cc1: CcState::Open,
-        cc2: CcState::Open,
+        cc1: CcPull::Open,
+        cc2: CcPull::Open,
         rp_level: RpLevel::UsbDefault,
         dual_role: false,
     };
 
     /// Present `Rd` on both pins, the sink termination.
     pub const SINK: Self = Self {
-        cc1: CcState::Rd,
-        cc2: CcState::Rd,
+        cc1: CcPull::Rd,
+        cc2: CcPull::Rd,
         rp_level: RpLevel::UsbDefault,
         dual_role: false,
     };
@@ -492,8 +493,8 @@ impl RoleControl {
     /// Present `Rp` on both pins at an explicit advertised current.
     pub const fn source(rp_level: RpLevel) -> Self {
         Self {
-            cc1: CcState::Rp,
-            cc2: CcState::Rp,
+            cc1: CcPull::Rp,
+            cc2: CcPull::Rp,
             rp_level,
             dual_role: false,
         }
@@ -509,14 +510,6 @@ impl RoleControl {
             } else {
                 0
             }
-    }
-
-    /// Report whether every field fits the register's writable bits.
-    pub const fn is_valid(self) -> bool {
-        let bits = self.bits();
-        bits & ROLE_CONTROL_CC1_MASK == self.cc1.bits()
-            && bits & ROLE_CONTROL_CC2_MASK == self.cc2.bits() << 2
-            && bits & ROLE_CONTROL_RP_LEVEL_MASK == self.rp_level.bits() << 4
     }
 }
 
@@ -644,7 +637,6 @@ const ALL_ALERT_BITS: u16 = ALERT_CC_STATUS
     | ALERT_TX_FAIL
     | ALERT_TX_DISCARD
     | ALERT_TX_SUCCESS
-    | ALERT_ALARM_VBUS_VOLTAGE_L
     | ALERT_FAULT
     | ALERT_RX_BUF_OVERFLOW;
 
@@ -704,7 +696,10 @@ mod tests {
         assert_eq!(RoleControl::OPEN.bits(), 0x0f);
         assert_eq!(RoleControl::SINK.bits(), 0b1010);
         assert_eq!(RoleControl::source(RpLevel::ThreeAmp).bits(), 0b0010_0101);
-        assert!(RoleControl::source(RpLevel::OnePointFiveAmp).is_valid());
+        assert_eq!(
+            RoleControl::source(RpLevel::OnePointFiveAmp).bits(),
+            0b0001_0101
+        );
     }
 
     #[test]
@@ -720,12 +715,6 @@ mod tests {
 
     #[test]
     fn status_decoders_report_each_documented_bit() {
-        let cc = CcStatus::from_register(0b0010_1110);
-        assert_eq!(cc.cc1, CcState::Rd);
-        assert_eq!(cc.cc2, CcState::Open);
-        assert_eq!(cc.connect_result, ConnectResult::Rp);
-        assert!(cc.look4connection_pending);
-
         let power = PowerStatus::from_register(0b0000_1100);
         assert!(!power.tcpc_initial());
         assert!(power.vbus_present());
@@ -733,8 +722,30 @@ mod tests {
 
         let fault = FaultStatus::from_register(0b0100_0001);
         assert!(fault.i2c_error());
-        assert!(fault.force_off_vbus());
-        assert!(fault.any());
+        assert_eq!(fault.bits(), 0b0100_0001);
+    }
+
+    #[test]
+    fn cc_status_decodes_per_role() {
+        // Sink role: `10b` reports the current the source advertises, not a pull.
+        let sink = CcStatus::from_register(0b0011_1011);
+        assert_eq!(sink.cc1(CcPull::Rd), CcObservation::SinkThreeAmp);
+        assert_eq!(sink.cc2(CcPull::Rd), CcObservation::SinkOnePointFiveAmp);
+        assert_eq!(sink.connect_result(), ConnectResult::Rd);
+        assert!(sink.look4connection_pending());
+
+        // Source role: the same field reports the partner's termination.
+        let source = CcStatus::from_register(0b0000_1001);
+        assert_eq!(source.cc1(CcPull::Rp), CcObservation::Ra);
+        assert_eq!(source.cc2(CcPull::Rp), CcObservation::Rd);
+        assert_eq!(source.connect_result(), ConnectResult::Rp);
+
+        // An open pin carries no meaning, and `11b` is reserved while presenting Rp.
+        assert_eq!(source.cc1(CcPull::Open), CcObservation::Reserved);
+        assert_eq!(
+            CcStatus::from_register(0b0000_0011).cc1(CcPull::Rp),
+            CcObservation::Reserved
+        );
     }
 
     #[test]

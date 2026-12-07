@@ -71,10 +71,24 @@ reassembly belongs to a protocol layer.
 ## Scope
 
 Standard port-controller registers only. The vendor-defined block above `0x80`
-is never touched except for the documented soft reset at `0xA0`, and the
-read-only capability registers (`0x24`..`0x29`) are not exposed. Fault-status
-interrupt masking is not exposed either; the full mask table is not
-reproducible from the published register summary.
+is never touched except for the soft reset at `0xA0`, and the read-only
+capability registers (`0x24`..`0x29`) are not exposed.
+
+Bit fields the datasheet marks *not supported* are not modelled, because a
+reader of such a field would report a state the hardware never produces. That
+covers the VBUS-fault and discharge controls in `POWER_CONTROL`, every
+`FAULT_STATUS` bit except `I2C_ERROR`, the sink/source VBUS and debug-accessory
+bits in `POWER_STATUS`, two of the six maskable power-status changes, and the
+voltage alarms. The `CC_STATUS` levels are decoded only together with the pull
+this port presents, because the datasheet gives the same two-bit field a
+different meaning per role.
+
+Two things this crate does are not in the datasheet's register table. The
+comparator description states that VBUS-present detection is enabled through a
+vendor register at `0x90`, which the driver never writes; and the soft reset at
+`0xA0` is not documented in this datasheet at all. The soft reset is taken from
+other HUSB311 implementations and is the only vendor-block write the driver
+makes.
 
 ## Features
 

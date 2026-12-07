@@ -19,10 +19,11 @@ mod types;
 
 pub use driver::Husb311;
 pub use error::{Error, PacketError, ReceiveError};
-pub use registers::{CcState, Command, DataRole, FrameType, PdRevision, PowerRole, RpLevel};
+pub use registers::{CcPull, Command, DataRole, FrameType, PdRevision, PowerRole, RpLevel};
 pub use types::{
-    Alert, AlertMasks, CcStatus, ConnectResult, FaultStatus, Identity, MessageHeaderInfo, PdPacket,
-    PowerStatus, PowerStatusMask, ReceiveSopMask, RetryCount, RoleControl, TransmitResult,
+    Alert, AlertMasks, CcObservation, CcStatus, ConnectResult, FaultStatus, Identity,
+    MessageHeaderInfo, PdPacket, PowerStatus, PowerStatusMask, ReceiveSopMask, RetryCount,
+    RoleControl, TransmitResult,
 };
 
 /// Default 7-bit I2C address of the HUSB311.

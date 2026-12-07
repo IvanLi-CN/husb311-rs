@@ -74,6 +74,13 @@
 - Inputs: the power-status register.
 - Outputs: `PowerStatus::tcpc_initial`.
 
+### REQ-HUSB311-008
+
+- A register field the datasheet marks *not supported* MUST NOT be modelled, and a status field
+  whose meaning depends on the port's own role MUST be decoded only together with that role.
+- Inputs: the datasheet's per-field support markings.
+- Outputs: the status, mask, and pull types.
+
 ## Verification
 
 ### VER-HUSB311-001
@@ -126,12 +133,21 @@
 - Pass condition: the window is stated on `soft_reset` and `Identity` reads are not performed
   inside it by the driver.
 
+### VER-HUSB311-008
+
+- Method: re-read the datasheet register table against `src/registers.rs` and `src/types.rs`, and
+  run the decoding tests.
+- covers: `REQ-HUSB311-008`
+- Pass condition: no field marked not supported is exposed, and every CC decoder takes the pull
+  this port presents as an argument.
+
 ## Related ADRs
 
 - [`docs/adr/0001-port-controller-boundary.md`](../adr/0001-port-controller-boundary.md)
 - [`docs/adr/0002-compile-time-sync-and-async-selection.md`](../adr/0002-compile-time-sync-and-async-selection.md)
 - [`docs/adr/0003-standard-registers-only.md`](../adr/0003-standard-registers-only.md)
 - [`docs/adr/0004-identity-is-a-register-pair.md`](../adr/0004-identity-is-a-register-pair.md)
+- [`docs/adr/0005-datasheet-alignment-audit.md`](../adr/0005-datasheet-alignment-audit.md)
 
 ## References
 

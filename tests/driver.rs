@@ -8,8 +8,9 @@ use husb311::{
 use embedded_hal::i2c::ErrorKind;
 #[cfg(not(feature = "async"))]
 use husb311::{
-    Alert, AlertMasks, CcState, CcStatus, Command, ConnectResult, Error, FaultStatus, PRODUCT_ID,
-    PowerStatus, ReceiveError, ReceiveSopMask, RetryCount, RpLevel, TransmitResult, VENDOR_ID,
+    Alert, AlertMasks, CcObservation, CcPull, CcStatus, Command, ConnectResult, Error, FaultStatus,
+    PRODUCT_ID, PowerStatus, ReceiveError, ReceiveSopMask, RetryCount, RpLevel, TransmitResult,
+    VENDOR_ID,
 };
 
 /// Soft reset lives in the vendor block; the async smoke test writes it too.
@@ -436,10 +437,11 @@ fn status_registers_decode_the_documented_bits() {
     let mut driver = Husb311::new(bus);
 
     let cc: CcStatus = driver.cc_status().unwrap();
-    assert_eq!(cc.cc1, CcState::Rd);
-    assert_eq!(cc.cc2, CcState::Rp);
-    assert_eq!(cc.connect_result, ConnectResult::Rp);
-    assert!(!cc.look4connection_pending);
+    assert_eq!(cc.cc1_bits(), 0b10);
+    assert_eq!(cc.cc2_bits(), 0b01);
+    assert_eq!(cc.cc1(CcPull::Rd), CcObservation::SinkOnePointFiveAmp);
+    assert_eq!(cc.connect_result(), ConnectResult::Rp);
+    assert!(!cc.look4connection_pending());
 
     let power: PowerStatus = driver.power_status().unwrap();
     assert!(power.vbus_present());
@@ -447,8 +449,7 @@ fn status_registers_decode_the_documented_bits() {
 
     let fault: FaultStatus = driver.fault_status().unwrap();
     assert!(fault.i2c_error());
-    assert!(fault.force_off_vbus());
-    assert!(fault.any());
+    assert_eq!(fault.bits(), 0b0100_0001);
     driver.release().done();
 }
 

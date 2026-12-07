@@ -5,8 +5,10 @@
 //! writes only that block, except for [`Register::SoftReset`].
 //!
 //! Registers this driver does not configure are still named in [`Register`] so the map stays
-//! complete: `FAULT_CONTROL`, `POWER_CONTROL`, the read-only capability registers, and the
-//! vendor-defined block above [`crate::VENDOR_REGISTER_BASE`].
+//! as complete as the documentation allows: `FAULT_CONTROL`, `POWER_CONTROL`, the read-only
+//! capability registers, and the vendor-defined block above [`crate::VENDOR_REGISTER_BASE`].
+//! The two transport windows are named by their first register only, since their remaining
+//! entries are byte positions in one message header and seven data objects.
 
 /// HUSB311 register address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +28,8 @@ pub enum Register {
     UsbPdRev = 0x09,
     /// USB PD interface revision, low byte first.
     PdInterfaceRev = 0x0a,
+    /// USB PD interface revision counter.
+    PdIfRev = 0x0b,
     /// Alert flags, low byte.
     AlertL = 0x10,
     /// Alert flags, high byte.
@@ -99,15 +103,13 @@ impl Register {
     }
 }
 
-/// State one CC pin presents or reports.
+/// Termination this port presents on one CC pin, as written to `ROLE_CONTROL`.
 ///
-/// The same encoding is used by [`crate::RoleControl`], where it selects what this port presents,
-/// and by [`crate::CcStatus`], where it reports what the port observed.
+/// `ROLE_CONTROL` encodes `01b` as Rp, `10b` as Rd, and `11b` as Open. The `00b` encoding is
+/// reserved, so it is deliberately not representable here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum CcState {
-    /// Ra, the powered-cable pull-down.
-    Ra,
+pub enum CcPull {
     /// Rp, the pull-up a source presents.
     Rp,
     /// Rd, the pull-down a sink presents.
@@ -116,24 +118,13 @@ pub enum CcState {
     Open,
 }
 
-impl CcState {
+impl CcPull {
     /// Return the two-bit register encoding.
     pub const fn bits(self) -> u8 {
         match self {
-            Self::Ra => 0b00,
             Self::Rp => 0b01,
             Self::Rd => 0b10,
             Self::Open => 0b11,
-        }
-    }
-
-    /// Decode a two-bit register field, or `None` for an unknown encoding.
-    pub const fn from_bits(bits: u8) -> Self {
-        match bits & 0b11 {
-            0b00 => Self::Ra,
-            0b01 => Self::Rp,
-            0b10 => Self::Rd,
-            _ => Self::Open,
         }
     }
 }
@@ -301,8 +292,8 @@ pub(crate) const ALERT_RX_HARD_RESET: u16 = 1 << 3;
 pub(crate) const ALERT_TX_FAIL: u16 = 1 << 4;
 pub(crate) const ALERT_TX_DISCARD: u16 = 1 << 5;
 pub(crate) const ALERT_TX_SUCCESS: u16 = 1 << 6;
-// Bit 7 is reserved, and the documentation marks its alarm not supported.
-pub(crate) const ALERT_ALARM_VBUS_VOLTAGE_L: u16 = 1 << 8;
+// Bit 7 of `ALERTL` and bit 0 of `ALERTH` are reserved, and the documentation marks both
+// voltage-alarm mask bits not supported, so no voltage alarm is modelled.
 pub(crate) const ALERT_FAULT: u16 = 1 << 9;
 pub(crate) const ALERT_RX_BUF_OVERFLOW: u16 = 1 << 10;
 pub(crate) const ALERT_TRANSMIT_RESULT: u16 = ALERT_TX_FAIL | ALERT_TX_DISCARD | ALERT_TX_SUCCESS;
@@ -312,23 +303,15 @@ pub(crate) const CC_STATUS_CC2_MASK: u8 = 0b11 << 2;
 pub(crate) const CC_STATUS_CONNECT_RESULT: u8 = 1 << 4;
 pub(crate) const CC_STATUS_LOOK4CONNECTION: u8 = 1 << 5;
 
-pub(crate) const POWER_STATUS_SINK_VBUS: u8 = 1 << 0;
+// `POWER_STATUS` bit 0 (`SINK_VBUS`), bits 4 and 5 (`SRC_VBUS`, `SRC_NonDefault`), and bit 7
+// (`DBG_ACC_CONNECT`) are documented as not supported, so they are not modelled.
 pub(crate) const POWER_STATUS_VBUS_PRESENT: u8 = 1 << 2;
 pub(crate) const POWER_STATUS_VBUS_PRESENT_DETC: u8 = 1 << 3;
-pub(crate) const POWER_STATUS_SRC_VBUS: u8 = 1 << 4;
-pub(crate) const POWER_STATUS_SRC_NON_DEFAULT: u8 = 1 << 5;
 pub(crate) const POWER_STATUS_TCPC_INITIAL: u8 = 1 << 6;
-pub(crate) const POWER_STATUS_DBG_ACC_CONNECT: u8 = 1 << 7;
 
+// Every `FAULT_STATUS` bit except `I2C_ERROR` is documented as not supported.
 pub(crate) const FAULT_STATUS_I2C_ERROR: u8 = 1 << 0;
-pub(crate) const FAULT_STATUS_VBUS_OVER_VOLTAGE: u8 = 1 << 2;
-pub(crate) const FAULT_STATUS_VBUS_OVER_CURRENT: u8 = 1 << 3;
-pub(crate) const FAULT_STATUS_FORCE_DISCHARGE_FAILED: u8 = 1 << 4;
-pub(crate) const FAULT_STATUS_AUTO_DISCHARGE_FAILED: u8 = 1 << 5;
-pub(crate) const FAULT_STATUS_FORCE_OFF_VBUS: u8 = 1 << 6;
 
-pub(crate) const ROLE_CONTROL_CC1_MASK: u8 = 0b11;
-pub(crate) const ROLE_CONTROL_CC2_MASK: u8 = 0b11 << 2;
 pub(crate) const ROLE_CONTROL_RP_LEVEL_MASK: u8 = 0b11 << 4;
 pub(crate) const ROLE_CONTROL_DUAL_ROLE: u8 = 1 << 6;
 
@@ -392,12 +375,14 @@ mod tests {
     }
 
     #[test]
-    fn cc_state_round_trips_through_its_register_encoding() {
-        for state in [CcState::Ra, CcState::Rp, CcState::Rd, CcState::Open] {
-            assert_eq!(CcState::from_bits(state.bits()), state);
+    fn cc_pull_encodings_match_the_role_control_register() {
+        assert_eq!(CcPull::Rp.bits(), 0b01);
+        assert_eq!(CcPull::Rd.bits(), 0b10);
+        assert_eq!(CcPull::Open.bits(), 0b11);
+        // `00b` is reserved: no pull value may encode it.
+        for pull in [CcPull::Rp, CcPull::Rd, CcPull::Open] {
+            assert_ne!(pull.bits(), 0b00);
         }
-        assert_eq!(CcState::Rd.bits(), 0b10);
-        assert_eq!(CcState::Open.bits(), 0b11);
     }
 
     #[test]

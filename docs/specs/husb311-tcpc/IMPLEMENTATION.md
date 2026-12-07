@@ -27,6 +27,9 @@
   `take_transmit_result_reports_nothing_without_a_finished_attempt`.
 - `REQ-HUSB311-007`: `Husb311::soft_reset` documentation and `PowerStatus::tcpc_initial`; test
   `status_registers_decode_the_documented_bits`.
+- `REQ-HUSB311-008`: `CcPull`, `CcObservation`, the trimmed `PowerStatus`, `FaultStatus`, and
+  `PowerStatusMask` in `src/types.rs`; tests `cc_status_decodes_per_role`,
+  `cc_pull_encodings_match_the_role_control_register`, `status_decoders_report_each_documented_bit`.
 
 ## Verification Commands
 
@@ -39,6 +42,10 @@
 
 - No hardware validation: the register semantics are taken from the vendor documentation and are
   exercised only against a mock I2C bus. A board run is required before a release claims them.
+- The datasheet documents `111b` as "Transmit BIST Carrier Mode 2" in the transmit frame-type
+  field. That value is not modelled, so a caller cannot send BIST carrier mode through
+  [`crate::FrameType`].
+- The soft reset at `0xA0` has no basis in the datasheet; see ADR 0005.
 - Read-only capability registers, the power and fault action controls, and fault-status interrupt
   masking are not covered; see ADR 0003.
 - No release pipeline is configured; the crate has never been published.
