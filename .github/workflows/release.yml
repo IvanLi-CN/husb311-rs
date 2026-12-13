@@ -100,12 +100,12 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          code="$(curl -sS -o registry.json -w '%{http_code}' \
+          code="$(curl -sS -o "$RUNNER_TEMP/registry.json" -w '%{http_code}' \
             -H 'User-Agent: husb311-rs-release' \
             "https://crates.io/api/v1/crates/husb311/$VERSION")"
           case "$code" in
             200)
-              if [ "$(jq -r '.version.yanked' registry.json)" = "true" ]; then
+              if [ "$(jq -r '.version.yanked' "$RUNNER_TEMP/registry.json")" = "true" ]; then
                 echo "husb311 $VERSION exists and is yanked; it cannot form a release unit." >&2
                 exit 1
               fi
@@ -160,10 +160,10 @@ jobs:
         run: |
           set -euo pipefail
           for _ in $(seq 1 30); do
-            code="$(curl -sS -o registry.json -w '%{http_code}' \
+            code="$(curl -sS -o "$RUNNER_TEMP/registry.json" -w '%{http_code}' \
               -H 'User-Agent: husb311-rs-release' \
               "https://crates.io/api/v1/crates/husb311/$VERSION")"
-            if [ "$code" = "200" ] && [ "$(jq -r '.version.yanked' registry.json)" = "false" ]; then
+            if [ "$code" = "200" ] && [ "$(jq -r '.version.yanked' "$RUNNER_TEMP/registry.json")" = "false" ]; then
               echo "crates.io reports husb311 $VERSION as visible."
               exit 0
             fi
