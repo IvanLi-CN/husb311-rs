@@ -31,10 +31,12 @@ registers with `identity()` and check `Identity::is_husb311()`: the vendor
 identity is a whole 16-bit pair, and the low byte of `VENDOR_ID` is `0x99`,
 whose high nibble also appears in unrelated Type-C PHY families.
 
-`init()` writes the vendor soft reset, presents open CC, disables reception,
-clears the alert and fault latches, and enables every alert. It does not wait
-for initialization: after a soft reset only the registers below `0x10` read
-correctly until `PowerStatus::tcpc_initial()` clears.
+`init()` presents open CC, disables reception, clears the alert and fault
+latches, and enables every alert. It does not touch the vendor block: the
+published register table documents no reset register, so recovering a wedged
+part needs a power cycle. `init()` also does not wait for controller
+initialization: until `PowerStatus::tcpc_initial()` clears, only the registers
+below `0x10` read correctly.
 
 `RoleControl` selects what each CC pin presents without exposing register bits.
 `MessageHeaderInfo` sets the power role, data role, and specification revision
@@ -85,10 +87,10 @@ different meaning per role.
 
 Two things this crate does are not in the datasheet's register table. The
 comparator description states that VBUS-present detection is enabled through a
-vendor register at `0x90`, which the driver never writes; and the soft reset at
-`0xA0` is not documented in this datasheet at all. The soft reset is taken from
-other HUSB311 implementations and is the only vendor-block write the driver
-makes.
+vendor register at `0x90`, which the driver never writes. The datasheet
+documents no soft-reset register either: `soft_reset()` writes `0xA0` only
+because other HUSB311 implementations do, it is never part of `init()`, and the
+write is not acknowledged by the parts exercised so far.
 
 ## Features
 
@@ -99,6 +101,27 @@ makes.
   packet, and error types.
 
 The crate supports Rust 1.85 and newer.
+
+## Releasing
+
+Every version is published by `.github/workflows/release.yml` through crates.io
+Trusted Publishing, so the repository stores no crates.io token.
+
+1. Bump `version` in `Cargo.toml` in a reviewed commit and merge it to `main`.
+2. Wait for CI on `main` to pass.
+3. Run the `Release` workflow with that exact version string.
+4. The workflow verifies the manifest, publishes through OIDC, then creates the
+   `release/<version>` tag and a GitHub Release on it.
+
+crates.io matches the trusted publisher on owner, repository, and workflow file
+name, so `release.yml` has to keep its name.
+
+`husb311 0.1.0` is the only version published with an API token. Trusted
+Publishing can only be configured for a crate that already exists, so that
+release bootstrapped with a short-lived, `publish-new`-only token which was
+revoked immediately afterwards; crates.io now rejects token publication of new
+versions. To check the OIDC exchange without publishing anything, dispatch the
+workflow with `smoke_check` enabled.
 
 ## License
 
