@@ -10,7 +10,14 @@ repository = "https://github.com/IvanLi-CN/husb311-rs"
 license = "MIT OR Apache-2.0"
 keywords = ["embedded-hal", "husb311", "type-c", "usb-pd", "no-std"]
 categories = ["embedded", "hardware-support", "no-std"]
-exclude = [".github", "docs"]
+exclude = [
+    ".github",
+    ".gitignore",
+    "CONTEXT.md",
+    "docs",
+    "lefthook.yml",
+    "scripts",
+]
 
 [features]
 default = []

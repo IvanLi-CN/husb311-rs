@@ -1,0 +1,212 @@
+name: Release
+
+# One version per run, taken from Cargo.toml at the dispatched commit. The
+# release unit is three surfaces bound to one source SHA: the crates.io
+# package, the immutable `release/<version>` tag, and the GitHub Release on
+# that tag.
+#
+# The first version cannot use OIDC: Trusted Publisher can only be configured
+# for a crate that already exists. Bootstrap 0.1.0 once with a minimal-scope,
+# short-lived crates.io token, revoke it, then configure Trusted Publisher for
+# this repository and this workflow. Every later run goes through OIDC.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact Cargo version to publish, for example 0.1.1."
+        required: true
+        type: string
+
+concurrency:
+  group: release-crate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+      registry_exists: ${{ steps.registry.outputs.exists }}
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@v4
+
+      - name: Resolve the source SHA
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify the manifest version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          if [ "$manifest" != "$VERSION" ]; then
+            echo "Cargo.toml declares $manifest but the release asked for $VERSION." >&2
+            echo "Bump the manifest in a reviewed commit, then dispatch that exact version." >&2
+            exit 1
+          fi
+
+      - name: Package the exact source
+        run: cargo package --locked
+
+      - name: Inspect the registry state
+        id: registry
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          code="$(curl -sS -o registry.json -w '%{http_code}' \
+            -H 'User-Agent: husb311-rs-release' \
+            "https://crates.io/api/v1/crates/husb311/$VERSION")"
+          case "$code" in
+            200)
+              if [ "$(jq -r '.version.yanked' registry.json)" = "true" ]; then
+                echo "husb311 $VERSION exists and is yanked; it cannot form a release unit." >&2
+                exit 1
+              fi
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "husb311 $VERSION is already published; a version is never published twice." >&2
+              echo "Reconcile the tag and GitHub Release for this version by hand." >&2
+              ;;
+            404)
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "unexpected crates.io response: HTTP $code" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Dry-run the new publication
+        if: steps.registry.outputs.exists != 'true'
+        run: cargo publish --locked --dry-run
+
+  publish:
+    name: Publish to crates.io
+    needs: preflight
+    if: needs.preflight.outputs.registry_exists != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the immutable source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Package the exact source
+        run: cargo package --locked
+
+      - name: Exchange OIDC for a crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish the exact package
+        env:
+          CRATES_IO_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --token "$CRATES_IO_TOKEN"
+
+      - name: Wait for registry visibility
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            code="$(curl -sS -o registry.json -w '%{http_code}' \
+              -H 'User-Agent: husb311-rs-release' \
+              "https://crates.io/api/v1/crates/husb311/$VERSION")"
+            if [ "$code" = "200" ] && [ "$(jq -r '.version.yanked' registry.json)" = "false" ]; then
+              echo "crates.io reports husb311 $VERSION as visible."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "husb311 $VERSION did not become visible; do not republish, reconcile by hand." >&2
+          exit 1
+
+  finalize:
+    name: Tag and GitHub Release
+    needs: [preflight, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the immutable source with tags
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+          fetch-depth: 0
+
+      - name: Create the release tag
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          tag="release/$VERSION"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "tag $tag already exists; refusing to move it." >&2
+            exit 1
+          fi
+          git tag "$tag" "$SOURCE_SHA"
+          git push origin "refs/tags/$tag"
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "release/$VERSION" \
+            --title "husb311 $VERSION" \
+            --notes "crates.io: https://crates.io/crates/husb311/$VERSION" \
+            --verify-tag
+
+      - name: Write the release receipt
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg crate husb311 \
+            --arg version "$VERSION" \
+            --arg source_sha "$SOURCE_SHA" \
+            --arg tag "release/$VERSION" \
+            --arg registry "https://crates.io/crates/husb311/$VERSION" \
+            --arg release "https://github.com/${GITHUB_REPOSITORY}/releases/tag/release/$VERSION" \
+            '{
+              crate: $crate,
+              version: $version,
+              source_sha: $source_sha,
+              tag: $tag,
+              registry: $registry,
+              release: $release
+            }' > release-receipt.json
+          cat release-receipt.json
+
+      - name: Upload the release receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-receipt
+          path: release-receipt.json
+          if-no-files-found: error
+          retention-days: 365
