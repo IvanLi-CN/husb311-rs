@@ -240,4 +240,4 @@ jobs:
           name: release-receipt
           path: release-receipt.json
           if-no-files-found: error
-          retention-days: 365
+          retention-days: 90
