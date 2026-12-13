@@ -17,6 +17,11 @@ on:
         description: "Exact Cargo version to publish, for example 0.1.1."
         required: true
         type: string
+      smoke_check:
+        description: "Exchange an OIDC token for crates.io and stop without publishing."
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: release-crate
@@ -30,8 +35,34 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
+  oidc-smoke:
+    name: OIDC smoke check
+    if: ${{ inputs.smoke_check }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Exchange OIDC for a crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Assert the exchange produced a token
+        env:
+          CRATES_IO_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRATES_IO_TOKEN:-}" ]; then
+            echo "crates.io issued no token; check the trusted publisher configuration." >&2
+            exit 1
+          fi
+          echo "crates.io issued a token of length ${#CRATES_IO_TOKEN}."
+
   preflight:
     name: Preflight
+    if: ${{ !inputs.smoke_check }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
